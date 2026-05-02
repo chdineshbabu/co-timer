@@ -12,108 +12,24 @@ import { InlineTimer }     from '../../components/timer/InlineTimer';
 import { SessionStatsBar } from '../../components/timer/SessionStatsBar';
 import { TodoPanel }       from '../../components/todos/TodoPanel';
 
-// ─── Display name modal ───────────────────────────────────────────────────────
-
-const NAME_KEY = 'co-timer:display-name';
-
-function DisplayNameModal({ onConfirm }: { onConfirm: (name: string) => void }) {
-  const [value, setValue] = useState(() => {
-    try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; }
-  });
-
-  const submit = () => {
-    const name = value.trim() || 'Anonymous';
-    try { localStorage.setItem(NAME_KEY, name); } catch { /* ignore */ }
-    onConfirm(name);
-  };
-
-  return (
-    <div style={{
-      position: 'fixed', inset: 0, zIndex: 200,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'rgba(0,0,0,0.7)',
-      backdropFilter: 'blur(8px)',
-      animation: 'fade-in 0.2s ease',
-    }}>
-      <div style={{
-        background: 'var(--bg-elevated)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-lg)',
-        padding: '32px 28px',
-        width: 360,
-        display: 'flex', flexDirection: 'column', gap: 20,
-        boxShadow: '0 24px 64px rgba(0,0,0,0.6)',
-        animation: 'slide-up 0.25s ease',
-      }}>
-        <div>
-          <div style={{ fontSize: 32, marginBottom: 8 }}>👋</div>
-          <h2 style={{ fontSize: '1.15rem', fontWeight: 700, margin: 0 }}>What's your name?</h2>
-          <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 6 }}>
-            Your friend will see this in chat and notes.
-          </p>
-        </div>
-
-        <input
-          autoFocus
-          maxLength={32}
-          placeholder="e.g. Alex, 🦊 Kai…"
-          value={value}
-          onChange={e => setValue(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && submit()}
-          style={{
-            width: '100%', padding: '11px 14px',
-            background: 'var(--bg-surface)', border: '1px solid var(--border)',
-            borderRadius: 'var(--radius-md)', color: 'var(--text-primary)',
-            fontSize: '0.95rem', outline: 'none',
-            transition: 'border-color 0.2s',
-            boxSizing: 'border-box',
-          }}
-          onFocus={e => { e.currentTarget.style.borderColor = 'var(--accent-violet)'; }}
-          onBlur={e => { e.currentTarget.style.borderColor = 'var(--border)'; }}
-        />
-
-        <button
-          onClick={submit}
-          className="btn-primary"
-          style={{ width: '100%', justifyContent: 'center' }}
-        >
-          Enter Room →
-        </button>
-      </div>
-    </div>
-  );
-}
+import { AuthModal }       from '../../components/auth/AuthModal';
+import { useAuth }         from '../../lib/AuthContext';
 
 // ─── Main room component ──────────────────────────────────────────────────────
 
 export function TimerRoom({ roomId }: { roomId: string }) {
+  const { token, username, isLoading: authLoading } = useAuth();
   const {
-    peerId, isConnected, isRoomFull,
+    peerId, isConnected, isRoomFull, connectionError,
     roomState, chatMessages,
     displayNames, peerPresence,
     myTodos, peerTodos,
     startTimer, pauseTimer, resetTimer, setDuration, updateNotes, sendChat,
     setDisplayName, sendPresence, sendReaction,
     addTodo, toggleTodo, deleteTodo,
-  } = useCoTimer(roomId);
+  } = useCoTimer(roomId, token);
 
   const { timer, notes, peerCount } = roomState;
-
-  // ── Display name gate ─────────────────────────────────────────────────────
-  const [nameConfirmed, setNameConfirmed] = useState(false);
-
-  const handleNameConfirm = useCallback((name: string) => {
-    setDisplayName(name);
-    setNameConfirmed(true);
-  }, [setDisplayName]);
-
-  useEffect(() => {
-    if (isConnected && nameConfirmed) {
-      const stored = displayNames[peerId];
-      if (stored) setDisplayName(stored);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConnected]);
 
   // ── Session stats, presets, sound, auto-start ─────────────────────────────
   const {
@@ -181,7 +97,6 @@ export function TimerRoom({ roomId }: { roomId: string }) {
   const peerTypingNotes = peerIds.some(id => peerPresence[id] === 'notes');
 
   // ── Derived names ─────────────────────────────────────────────────────────
-  const myName   = displayNames[peerId] || 'Me';
   const peerName = (() => {
     const pid = Object.keys(displayNames).find(id => id !== peerId);
     return pid ? displayNames[pid] : 'Friend';
@@ -196,19 +111,46 @@ export function TimerRoom({ roomId }: { roomId: string }) {
 
   const friendOnline = peerCount >= 2;
 
-  if (isRoomFull) return (
-    <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
-      <div style={{ fontSize: 48 }}>🚫</div>
-      <h2 style={{ fontSize: '1.5rem', fontWeight: 700 }}>Room is full</h2>
-      <p style={{ color: 'var(--text-secondary)' }}>This room already has 2 participants.</p>
-      <a href="/" className="btn-primary" style={{ textDecoration: 'none', marginTop: 8 }}>Create a new room</a>
-    </div>
-  );
+  // ── Render ────────────────────────────────────────────────────────────────
+
+  if (authLoading) return <div className="min-h-screen bg-[#0a0a0f] text-white flex items-center justify-center">Loading...</div>;
+  if (!token) return <AuthModal />;
+
+  if (isRoomFull) {
+    return (
+      <div className="min-h-screen bg-[#0a0a0f] text-white flex items-center justify-center p-6">
+        <div className="glass-card" style={{ maxWidth: 400, padding: 32, textAlign: 'center' }}>
+          <div style={{ fontSize: 48, marginBottom: 16 }}>🚪</div>
+          <h1 style={{ fontSize: '1.4rem', fontWeight: 800, marginBottom: 12 }}>Room is Full</h1>
+          <p style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            This room already has 2 participants. Please ask your friend to create a new room or wait for someone to leave.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (connectionError) {
+    return (
+      <div className="min-h-screen bg-[#0a0a0f] text-white flex items-center justify-center p-6">
+        <div className="glass-card" style={{ maxWidth: 400, padding: 32, textAlign: 'center' }}>
+          <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
+          <h1 style={{ fontSize: '1.4rem', fontWeight: 800, marginBottom: 12 }}>Connection Error</h1>
+          <p style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            {connectionError}
+          </p>
+          <a href="/" className="btn-primary" style={{ textDecoration: 'none', display: 'inline-block', marginTop: 24 }}>
+            Go to Dashboard
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  const myName = username || 'You';
 
   return (
     <>
-      {!nameConfirmed && <DisplayNameModal onConfirm={handleNameConfirm} />}
-
       <div style={{
         height: '100vh', display: 'flex', flexDirection: 'column',
         background: 'var(--bg-base)', overflow: 'hidden',
@@ -237,14 +179,12 @@ export function TimerRoom({ roomId }: { roomId: string }) {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {/* My name */}
-            {nameConfirmed && (
-              <span style={{
-                fontSize: '0.75rem', fontWeight: 600,
-                padding: '3px 10px', borderRadius: 'var(--radius-full)',
-                background: 'rgba(124,58,237,0.12)', border: '1px solid rgba(124,58,237,0.3)',
-                color: 'var(--accent-violet)',
-              }}>{myName}</span>
-            )}
+            <span style={{
+              fontSize: '0.75rem', fontWeight: 600,
+              padding: '3px 10px', borderRadius: 'var(--radius-full)',
+              background: 'rgba(124,58,237,0.12)', border: '1px solid rgba(124,58,237,0.3)',
+              color: 'var(--accent-violet)',
+            }}>{myName}</span>
             {/* Status */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.78rem' }}>
               <span style={{

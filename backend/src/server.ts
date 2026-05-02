@@ -3,6 +3,12 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import { URL } from 'url';
+import jwt from 'jsonwebtoken';
+
+import { connectDB } from './db.js';
+import { authRouter } from './api/auth.js';
+import { RoomData } from './models/RoomData.js';
+import { RecentSession } from './models/RecentSession.js';
 
 import type { IncomingMessage as WsIncoming } from './types.js';
 import {
@@ -27,6 +33,10 @@ const app = express();
 app.use(cors({ origin: '*' }));
 app.use(express.json());
 
+connectDB();
+
+app.use('/api/auth', authRouter);
+
 app.get('/health', (_req, res) => {
   res.json({ ok: true, rooms: getRoomCount(), ts: Date.now() });
 });
@@ -42,20 +52,34 @@ const wss = new WebSocketServer({ server: httpServer });
 
 // ─── Connection handler ───────────────────────────────────────────────────────
 
-wss.on('connection', (ws: WebSocket, req) => {
-  // Parse roomId and peerId from query string: ws://host:3001?roomId=xxx&peerId=yyy
+wss.on('connection', async (ws: WebSocket, req) => {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
   const roomId = url.searchParams.get('roomId');
   const peerId = url.searchParams.get('peerId') ?? crypto.randomUUID();
+  const token = url.searchParams.get('token');
 
-  if (!roomId) {
-    ws.close(1008, 'Missing roomId');
+  console.log(`[ws] New connection request: roomId=${roomId}, hasToken=${!!token}`);
+
+  if (!roomId || !token) {
+    console.warn(`[ws] Connection rejected: Missing roomId (${roomId}) or token (${!!token})`);
+    ws.close(1008, 'Missing roomId or token');
     return;
   }
 
-  console.log(`[ws] Client ${peerId} connecting to room ${roomId}`);
+  const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_change_in_production';
+  let username = '';
+  try {
+    const decoded: any = jwt.verify(token, JWT_SECRET);
+    username = decoded.username;
+  } catch (err) {
+    console.error(`[ws] JWT verification failed for token: ${token.slice(0, 20)}... Error:`, err);
+    ws.close(1008, 'Invalid token');
+    return;
+  }
 
-  const result = addClient(roomId, ws, peerId);
+  console.log(`[ws] Client ${username} (${peerId}) connecting to room ${roomId}`);
+
+  const result = addClient(roomId, ws, peerId, username, username); // default displayName = username
 
   if (result === 'full') {
     sendTo(ws, { type: 'ROOM_FULL', message: 'Room already has 2 participants.' });
@@ -63,21 +87,79 @@ wss.on('connection', (ws: WebSocket, req) => {
     return;
   }
 
-  const room = getOrCreateRoom(roomId);
-
-  // Send full state snapshot to the joining client
-  sendTo(ws, getStateMessage(room));
-
-  // Send all existing chat history to the joining client
-  for (const msg of room.chat) {
-    sendTo(ws, {
-      type: 'CHAT_MESSAGE',
-      id: msg.id,
-      senderId: msg.senderId,
-      text: msg.text,
-      timestamp: msg.timestamp,
-    });
+  if (result === 'exists') {
+    sendTo(ws, { type: 'ERROR', message: 'You are already in this room in another tab.' });
+    ws.close(1008, 'Already in room');
+    return;
   }
+
+  const room = getOrCreateRoom(roomId);
+  let myTodos: any[] = [];
+  let peerTodos: any[] = [];
+
+  // ─── Pair Room Persistence Logic ───────────────────────────────────────────
+  try {
+    let roomDoc = await RoomData.findOne({ roomId });
+    if (!roomDoc) {
+      // Create the pair room document (owner is always the one with username === roomId)
+      roomDoc = await RoomData.create({
+        roomId,
+        ownerId: roomId,
+        notes: '',
+        ownerTodos: [],
+        partnerTodos: [],
+      });
+    }
+
+    // Sync in-memory notes if this is the first client
+    if (room.clients.length === 1) {
+      room.notes = roomDoc.notes;
+    }
+
+    // Determine if the user is the owner or the designated partner
+    if (username === roomId) {
+      myTodos = roomDoc.ownerTodos;
+      peerTodos = roomDoc.partnerTodos;
+    } else {
+      if (!roomDoc.partnerId) {
+        // Lock this user in as the permanent partner for this room
+        roomDoc.partnerId = username;
+        await roomDoc.save();
+        console.log(`[room] ${username} is now the permanent partner for room ${roomId}`);
+      } else if (roomDoc.partnerId !== username) {
+        // Reject anyone who isn't the owner or the locked-in partner
+        sendTo(ws, { type: 'ERROR', message: `This room is private to ${roomDoc.ownerId} and ${roomDoc.partnerId}.` });
+        ws.close(1008, 'Private room');
+        removeClient(roomId, ws);
+        return;
+      }
+      myTodos = roomDoc.partnerTodos;
+      peerTodos = roomDoc.ownerTodos;
+    }
+
+    // Update the local client state in roomManager
+    setClientTodos(room, ws, myTodos);
+  } catch (err) {
+    console.error(`Error in Pair Room logic for ${username}:`, err);
+  }
+
+  // Record recent session if guest
+  if (roomId !== username) {
+    try {
+      await RecentSession.findOneAndUpdate(
+        { userId: username, roomId },
+        { lastJoinedAt: new Date() },
+        { upsert: true }
+      );
+    } catch (err) {
+      console.error(`Error tracking recent session:`, err);
+    }
+  }
+
+  // Send full state snapshot to the joining client (including both personal and peer tasks)
+  sendTo(ws, { ...getStateMessage(room, myTodos), peerTodos } as any);
+
+  // Chat is temporary and resets for joining user, so we DO NOT send existing chat history.
 
   // Notify everyone (including new client) about peer count
   broadcast(room, { type: 'PEER_JOINED', peerCount: room.clients.length });
@@ -87,7 +169,7 @@ wss.on('connection', (ws: WebSocket, req) => {
     if (client.ws !== ws && client.displayName) {
       sendTo(ws, { type: 'PEER_NAME', peerId: client.peerId, name: client.displayName });
     }
-    // Also send their existing todos
+    // Send their existing todos so the new joiner sees them
     if (client.ws !== ws && client.todos.length > 0) {
       sendTo(ws, { type: 'TODO_UPDATE', peerId: client.peerId, todos: client.todos });
     }
@@ -150,6 +232,12 @@ wss.on('connection', (ws: WebSocket, req) => {
         currentRoom.notes = msg.text;
         // Broadcast to other peer only (no need to echo back to sender)
         broadcast(currentRoom, getStateMessage(currentRoom), ws);
+        
+        // Persist shared notes to the Pair Room document
+        RoomData.findOneAndUpdate(
+          { roomId },
+          { notes: msg.text, updatedAt: new Date() }
+        ).catch(err => console.error(`[DB] Failed to save notes for room ${roomId}:`, err));
         break;
       }
 
@@ -192,6 +280,15 @@ wss.on('connection', (ws: WebSocket, req) => {
         const pid = getPeerId(currentRoom, ws);
         setClientTodos(currentRoom, ws, msg.todos);
         broadcast(currentRoom, { type: 'TODO_UPDATE', peerId: pid, todos: msg.todos }, ws);
+        
+        // Persist to correct field in the Pair Room document
+        const isOwner = (username === roomId);
+        const updateField = isOwner ? { ownerTodos: msg.todos } : { partnerTodos: msg.todos };
+
+        RoomData.findOneAndUpdate(
+          { roomId },
+          { ...updateField, updatedAt: new Date() }
+        ).catch(err => console.error(`[DB] Failed to save todos for ${username} in room ${roomId}:`, err));
         break;
       }
 

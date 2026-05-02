@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useCallback, useState } from 'react';
+import { toast } from 'react-hot-toast';
 
 // ─── Types (mirrored from backend) ───────────────────────────────────────────
 
@@ -64,7 +65,7 @@ const MODES: Record<TimerMode, number> = {
   stopwatch:   0,
 };
 
-export function useCoTimer(roomId: string) {
+export function useCoTimer(roomId: string, token: string | null) {
   const peerId    = useRef(crypto.randomUUID());
   const wsRef     = useRef<WebSocket | null>(null);
   const retries   = useRef(0);
@@ -72,6 +73,7 @@ export function useCoTimer(roomId: string) {
 
   const [isConnected, setIsConnected] = useState(false);
   const [isRoomFull, setIsRoomFull]   = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [roomState, setRoomState]     = useState<RoomState>({
     timer: {
       status:    'idle',
@@ -100,7 +102,11 @@ export function useCoTimer(roomId: string) {
   // ─── Connect ──────────────────────────────────────────────────────────────
 
   const connect = useCallback(() => {
-    const url = `${WS_URL}?roomId=${roomId}&peerId=${peerId.current}`;
+    if (!token) return;
+    const encodedRoomId = encodeURIComponent(roomId);
+    const encodedPeerId = encodeURIComponent(peerId.current);
+    const encodedToken  = encodeURIComponent(token);
+    const url = `${WS_URL}?roomId=${encodedRoomId}&peerId=${encodedPeerId}&token=${encodedToken}`;
     const ws  = new WebSocket(url);
     wsRef.current = ws;
 
@@ -120,6 +126,8 @@ export function useCoTimer(roomId: string) {
       switch (msg.type) {
         case 'STATE':
           setRoomState({ timer: msg.timer, notes: msg.notes, peerCount: msg.peerCount });
+          if (msg.myTodos) setMyTodos(msg.myTodos);
+          if (msg.peerTodos) setPeerTodos(msg.peerTodos);
           break;
 
         case 'CHAT_MESSAGE':
@@ -136,6 +144,11 @@ export function useCoTimer(roomId: string) {
           if (msg.type === 'PEER_LEFT') {
             setPeerPresence({});
           }
+          break;
+
+        case 'ERROR':
+          toast.error(msg.message);
+          setConnectionError(msg.message);
           break;
 
         case 'ROOM_FULL':
@@ -179,18 +192,19 @@ export function useCoTimer(roomId: string) {
       }
     };
 
-    ws.onerror = () => ws.close();
-  }, [roomId]);
+    ws.onerror = (err) => console.error('[ws] error:', err);
+  }, [roomId, token]);
 
   useEffect(() => {
     destroyed.current = false;
     retries.current   = 0;
+    if (!token) return;
     connect();
     return () => {
       destroyed.current = true;   // mark intentional close — suppress retry
       wsRef.current?.close();
     };
-  }, [connect]);
+  }, [connect, token]);
 
   // ─── Send ─────────────────────────────────────────────────────────────────
 
@@ -290,6 +304,7 @@ export function useCoTimer(roomId: string) {
     peerId:   peerId.current,
     isConnected,
     isRoomFull,
+    connectionError,
     roomState,
     chatMessages,
     displayNames,

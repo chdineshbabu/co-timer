@@ -48,20 +48,29 @@ export function addClient(
   roomId: string,
   ws: WebSocket,
   peerId: string,
+  username: string,
   displayName = ''
-): 'ok' | 'full' {
+): 'ok' | 'full' | 'exists' {
   const room = getOrCreateRoom(roomId);
   
-  // Check if this peer is already in the room (e.g. refresh or double-mount)
-  const existingIndex = room.clients.findIndex(c => c.peerId === peerId);
-  if (existingIndex !== -1) {
-    room.clients[existingIndex].ws = ws;
+  // Check if exactly this peerId is reconnecting
+  const existingPeerIndex = room.clients.findIndex(c => c.peerId === peerId);
+  if (existingPeerIndex !== -1) {
+    room.clients[existingPeerIndex].ws = ws;
     return 'ok';
   }
 
-  if (room.clients.length >= 2) return 'full';
+  // Check if the user is already in the room from a different peerId (tab)
+  const existingUserIndex = room.clients.findIndex(c => c.username === username);
+  if (existingUserIndex !== -1) {
+    return 'exists';
+  }
 
-  room.clients.push({ ws, peerId, displayName, todos: [] });
+  if (room.clients.length >= 2) {
+    return 'full';
+  }
+
+  room.clients.push({ ws, peerId, username, displayName, todos: [] });
   return 'ok';
 }
 
@@ -103,13 +112,15 @@ export function sendTo(ws: WebSocket, message: OutgoingMessage): void {
 
 // ─── State snapshot ───────────────────────────────────────────────────────────
 
-export function getStateMessage(room: RoomState): OutgoingMessage {
-  return {
+export function getStateMessage(room: RoomState, myTodos?: Todo[]): OutgoingMessage {
+  const msg: any = {
     type: 'STATE',
     timer: room.timer,
     notes: room.notes,
     peerCount: room.clients.length,
   };
+  if (myTodos) msg.myTodos = myTodos;
+  return msg as OutgoingMessage;
 }
 
 // ─── Peer lookup ──────────────────────────────────────────────────────────────

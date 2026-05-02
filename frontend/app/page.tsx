@@ -1,38 +1,72 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
-
-function generateRoomId(): string {
-  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  return Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-}
+import { useState, useEffect } from 'react';
+import { useAuth } from './lib/AuthContext';
+import { AuthModal } from './components/auth/AuthModal';
+import { toast } from 'react-hot-toast';
 
 export default function HomePage() {
   const router = useRouter();
+  const { token, username, logout, isLoading } = useAuth();
+  
   const [joinId, setJoinId] = useState('');
   const [joining, setJoining] = useState(false);
-  const [error, setError] = useState('');
+  const [showAuth, setShowAuth] = useState(false);
+  const [recentSessions, setRecentSessions] = useState<{roomId: string, lastJoinedAt: string}[]>([]);
+  const [host, setHost] = useState('localhost:3000');
 
-  function handleCreate() {
-    const id = generateRoomId();
-    router.push(`/room/${id}`);
-  }
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setHost(window.location.host);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (token) {
+      fetch('http://localhost:3001/api/auth/recent', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      })
+        .then(r => r.json())
+        .then(d => {
+          if (d.sessions) setRecentSessions(d.sessions);
+        })
+        .catch(err => console.error('Failed to fetch recent sessions', err));
+    }
+  }, [token]);
 
   function handleJoin(e: React.FormEvent) {
     e.preventDefault();
-    setError('');
     const raw = joinId.trim();
-    if (!raw) { setError('Please enter a room ID or URL.'); return; }
-    // Accept full URLs or just the ID
-    const id = raw.includes('/') ? raw.split('/').pop()! : raw;
-    if (!/^[a-z0-9]{4,16}$/.test(id)) {
-      setError('Invalid room ID format.');
+    if (!raw) {
+      toast.error('Please enter a username or URL.');
       return;
     }
+    
+    // Accept full URLs or just the username
+    const id = raw.includes('/') ? raw.split('/').pop()! : raw;
+    if (id.length < 3) {
+      toast.error('Invalid username format.');
+      return;
+    }
+    
+    if (!token) {
+      setShowAuth(true);
+      return;
+    }
+    
     setJoining(true);
-    router.push(`/room/${id}`);
+    router.push(`/room/${id.toLowerCase()}`);
   }
+
+  function handleCopyLink() {
+    if (!username) return;
+    const url = `${window.location.origin}/room/${username}`;
+    navigator.clipboard.writeText(url);
+    toast.success('Room link copied to clipboard!');
+  }
+
+  if (isLoading) return null; // or a spinner
 
   return (
     <main className="min-h-screen flex flex-col items-center justify-center px-4 relative overflow-hidden">
@@ -41,6 +75,42 @@ export default function HomePage() {
         position: 'absolute', inset: 0, pointerEvents: 'none',
         background: 'radial-gradient(ellipse 60% 50% at 30% 40%, rgba(124,58,237,0.12) 0%, transparent 60%), radial-gradient(ellipse 50% 40% at 70% 60%, rgba(6,182,212,0.10) 0%, transparent 60%)',
       }} />
+
+      {/* Auth Modal Overlay */}
+      {showAuth && <AuthModal onAuthSuccess={() => setShowAuth(false)} />}
+
+      {/* Header Auth Controls */}
+      <div style={{ position: 'absolute', top: 20, right: 24, zIndex: 50 }}>
+        {token ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Logged in as <strong style={{ color: 'white' }}>{username}</strong></span>
+            <button
+              onClick={() => {
+                logout();
+                toast.success('Logged out successfully');
+              }}
+              style={{
+                background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border)',
+                padding: '6px 12px', borderRadius: 'var(--radius-full)', fontSize: '0.8rem',
+                color: 'var(--text-secondary)', cursor: 'pointer', transition: 'all 0.2s'
+              }}
+            >
+              Log Out
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => setShowAuth(true)}
+            style={{
+              background: 'linear-gradient(135deg, #7c3aed, #5b21b6)', border: 'none',
+              padding: '8px 16px', borderRadius: 'var(--radius-full)', fontSize: '0.85rem', fontWeight: 600,
+              color: 'white', cursor: 'pointer', transition: 'all 0.2s', boxShadow: '0 4px 12px rgba(124,58,237,0.3)'
+            }}
+          >
+            Log In / Sign Up
+          </button>
+        )}
+      </div>
 
       <div className="relative z-10 w-full max-w-lg text-center slide-up">
         {/* Icon */}
@@ -64,14 +134,61 @@ export default function HomePage() {
           chat in real-time, and keep each other productive.
         </p>
 
-        {/* Create room */}
-        <button className="btn-primary" style={{ width: '100%', padding: '16px', fontSize: '1rem', marginBottom: 16 }} onClick={handleCreate}>
-          <span>✦</span>
-          Create a Room
-        </button>
+        {token ? (
+          <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 24 }}>
+            <button
+              className="btn-primary"
+              style={{ width: '100%', padding: '16px', fontSize: '1rem', marginBottom: 16 }}
+              onClick={() => router.push(`/room/${username}`)}
+            >
+              <span>✦</span> Enter My Room
+            </button>
+            <p 
+              onClick={handleCopyLink}
+              style={{ fontSize: '0.8rem', color: 'var(--text-muted)', cursor: 'pointer' }}
+              title="Click to copy"
+            >
+              Share <strong style={{ color: 'white' }}>{host}/room/{username}</strong> with a friend. 📋
+            </p>
+
+            {recentSessions.length > 0 && (
+              <div style={{ marginTop: 24, textAlign: 'left' }}>
+                <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', letterSpacing: '0.05em', marginBottom: 12 }}>RECENTLY JOINED SESSIONS</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {recentSessions.map((s) => (
+                    <div
+                      key={s.roomId}
+                      onClick={() => router.push(`/room/${s.roomId}`)}
+                      style={{
+                        padding: '12px 16px', background: 'var(--bg-surface)', border: '1px solid var(--border)',
+                        borderRadius: 'var(--radius-md)', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        cursor: 'pointer', transition: 'all 0.15s'
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.borderColor = 'var(--accent-violet)'}
+                      onMouseLeave={(e) => e.currentTarget.style.borderColor = 'var(--border)'}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: '1rem' }}>👋</span>
+                        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{s.roomId}'s Room</span>
+                      </div>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        {new Date(s.lastJoinedAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <button className="btn-primary" style={{ width: '100%', padding: '16px', fontSize: '1rem', marginBottom: 16 }} onClick={() => setShowAuth(true)}>
+            <span>✦</span>
+            Get Started
+          </button>
+        )}
 
         {/* Divider */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '8px 0 16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '24px 0 16px' }}>
           <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
           <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>or join existing</span>
           <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
@@ -81,7 +198,7 @@ export default function HomePage() {
         <form onSubmit={handleJoin} style={{ display: 'flex', gap: 8 }}>
           <input
             className="input-base"
-            placeholder="Room ID or URL…"
+            placeholder="Friend's username…"
             value={joinId}
             onChange={(e) => setJoinId(e.target.value)}
           />
@@ -94,24 +211,7 @@ export default function HomePage() {
             Join
           </button>
         </form>
-        {error && (
-          <p style={{ color: 'var(--accent-red)', fontSize: '0.85rem', marginTop: 8 }}>{error}</p>
-        )}
 
-        {/* Features */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginTop: 48 }}>
-          {[
-            { icon: '🔄', label: 'Synced Timer', desc: 'Start, pause & reset together' },
-            { icon: '💬', label: 'Live Chat',    desc: 'Message each other instantly' },
-            { icon: '📝', label: 'Shared Notes', desc: 'Collaborate in real-time' },
-          ].map((f) => (
-            <div key={f.label} className="glass-card" style={{ padding: '16px 12px', textAlign: 'center' }}>
-              <div style={{ fontSize: 22, marginBottom: 6 }}>{f.icon}</div>
-              <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: 4 }}>{f.label}</div>
-              <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', lineHeight: 1.4 }}>{f.desc}</div>
-            </div>
-          ))}
-        </div>
       </div>
     </main>
   );

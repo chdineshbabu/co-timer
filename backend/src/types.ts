@@ -42,6 +42,7 @@ export interface Todo {
 export interface Client {
   ws: WebSocket;
   peerId: string;
+  username: string; // Add authenticated username
   displayName: string;
   todos: Todo[];
 }
@@ -142,6 +143,7 @@ export interface StateMessage {
   timer: TimerState;
   notes: string;
   peerCount: number;
+  myTodos?: Todo[];
 }
 
 export interface ChatMessageOutgoing {
