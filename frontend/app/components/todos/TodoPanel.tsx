@@ -241,21 +241,25 @@ function TodoItem({
         </div>
       </div>
 
-      {/* Delete (own only, on hover) */}
-      {isOwn && hovered && onDelete && (
+      {/* Delete (own only) */}
+      {isOwn && onDelete && (
         <button
           onClick={onDelete}
           style={{
             flexShrink: 0, background: 'none', border: 'none',
             color: 'var(--text-muted)', cursor: 'pointer',
-            fontSize: 13, lineHeight: 1, padding: '1px 2px',
-            opacity: 0.6, transition: 'opacity 0.1s',
+            padding: 4,
+            opacity: hovered ? 1 : 0.3,
+            transition: 'all 0.2s ease',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
-          onMouseEnter={e => { e.currentTarget.style.opacity = '1'; e.currentTarget.style.color = 'var(--accent-red)'; }}
-          onMouseLeave={e => { e.currentTarget.style.opacity = '0.6'; e.currentTarget.style.color = 'var(--text-muted)'; }}
+          onMouseEnter={e => { e.currentTarget.style.color = 'var(--accent-red)'; }}
+          onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; }}
           title="Delete task"
         >
-          ✕
+          <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6" />
+          </svg>
         </button>
       )}
     </div>
