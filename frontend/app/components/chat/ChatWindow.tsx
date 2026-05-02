@@ -1,20 +1,30 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import type { ChatMessage } from '../../lib/useCoTimer';
+import type { ChatMessage, PresenceContext } from '../../lib/useCoTimer';
 import { ChatMessageBubble } from './ChatMessage';
 
 interface ChatWindowProps {
-  messages:   ChatMessage[];
-  peerId:     string;
-  peerCount:  number;
-  onSend:     (text: string) => void;
+  messages:      ChatMessage[];
+  peerId:        string;
+  peerCount:     number;
+  displayNames:  Record<string, string>;
+  peerPresence:  Record<string, PresenceContext>;
+  onSend:        (text: string) => void;
+  onPresence:    (ctx: PresenceContext) => void;
+  onReact:       (messageId: string, emoji: string) => void;
 }
 
-export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowProps) {
-  const [input, setInput]     = useState('');
-  const listEndRef            = useRef<HTMLDivElement>(null);
-  const textareaRef           = useRef<HTMLTextAreaElement>(null);
+export function ChatWindow({
+  messages, peerId, peerCount,
+  displayNames, peerPresence,
+  onSend, onPresence, onReact,
+}: ChatWindowProps) {
+  const [input, setInput]   = useState('');
+  const listEndRef          = useRef<HTMLDivElement>(null);
+  const textareaRef         = useRef<HTMLTextAreaElement>(null);
+  const presenceTimerRef    = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTypingRef         = useRef(false);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -27,7 +37,12 @@ export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowPr
     onSend(text);
     setInput('');
     textareaRef.current?.focus();
-  }, [input, onSend]);
+    // Stop presence on send
+    if (isTypingRef.current) {
+      isTypingRef.current = false;
+      onPresence(null);
+    }
+  }, [input, onSend, onPresence]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -36,7 +51,30 @@ export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowPr
     }
   };
 
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInput(e.target.value);
+    // Debounced presence: start typing
+    if (!isTypingRef.current) {
+      isTypingRef.current = true;
+      onPresence('chat');
+    }
+    if (presenceTimerRef.current) clearTimeout(presenceTimerRef.current);
+    presenceTimerRef.current = setTimeout(() => {
+      isTypingRef.current = false;
+      onPresence(null);
+    }, 2000); // stop after 2s of inactivity
+  };
+
   const friendOnline = peerCount >= 2;
+
+  // Determine peer's display name for typing indicator
+  const peerIds = Object.keys(peerPresence).filter(id => id !== peerId);
+  const typingPeerId = peerIds.find(id => peerPresence[id] === 'chat');
+  const typingName = typingPeerId
+    ? (displayNames[typingPeerId] || 'Friend')
+    : null;
+
+  const myName = displayNames[peerId] || 'You';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -44,6 +82,7 @@ export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowPr
       <div style={{
         padding: '14px 16px', borderBottom: '1px solid var(--border)',
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        flexShrink: 0,
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ fontSize: '1rem' }}>💬</span>
@@ -83,9 +122,39 @@ export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowPr
               key={msg.id}
               message={msg}
               isMine={msg.senderId === peerId}
+              myPeerId={peerId}
+              senderName={msg.senderId === peerId ? myName : (displayNames[msg.senderId] || 'Friend')}
+              onReact={onReact}
             />
           ))
         )}
+
+        {/* Typing indicator */}
+        {typingName && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            padding: '6px 4px',
+            animation: 'fade-in 0.2s ease',
+          }}>
+            <div style={{ display: 'flex', gap: 3, alignItems: 'center' }}>
+              {[0, 1, 2].map((i) => (
+                <span
+                  key={i}
+                  style={{
+                    width: 6, height: 6, borderRadius: '50%',
+                    background: 'var(--text-muted)',
+                    display: 'inline-block',
+                    animation: `typing-dot 1.2s ease-in-out ${i * 0.2}s infinite`,
+                  }}
+                />
+              ))}
+            </div>
+            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              {typingName} is typing…
+            </span>
+          </div>
+        )}
+
         <div ref={listEndRef} />
       </div>
 
@@ -93,6 +162,7 @@ export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowPr
       <div style={{
         padding: '12px', borderTop: '1px solid var(--border)',
         background: 'var(--bg-surface)',
+        flexShrink: 0,
       }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
           <textarea
@@ -100,7 +170,7 @@ export function ChatWindow({ messages, peerId, peerCount, onSend }: ChatWindowPr
             className="input-base"
             placeholder={friendOnline ? 'Type a message… (Enter to send)' : 'Waiting for friend to join…'}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             disabled={!friendOnline}
             rows={1}

@@ -7,6 +7,7 @@ interface TimerDisplayProps {
   duration: number;   // ms total (0 = stopwatch)
   status:   TimerStatus;
   mode:     TimerMode;
+  compact?: boolean;
 }
 
 function msToDisplay(ms: number): { mm: string; ss: string } {
@@ -16,7 +17,7 @@ function msToDisplay(ms: number): { mm: string; ss: string } {
   return { mm, ss };
 }
 
-export function TimerDisplay({ elapsed, duration, status, mode }: TimerDisplayProps) {
+export function TimerDisplay({ elapsed, duration, status, mode, compact }: TimerDisplayProps) {
   const isStopwatch = mode === 'stopwatch' || duration === 0;
 
   // For countdown: show remaining; for stopwatch: show elapsed
@@ -34,51 +35,55 @@ export function TimerDisplay({ elapsed, duration, status, mode }: TimerDisplayPr
   if (pct > 0.75) ringColor = '#ef4444';
   else if (pct > 0.5) ringColor = '#f59e0b';
 
-  // SVG ring
-  const R = 110;
+  // SVG dimensions change based on compact mode
+  const size = compact ? 160 : 280;
+  const R = compact ? 62 : 110;
   const circumference = 2 * Math.PI * R;
   const strokeDashoffset = circumference * (1 - progress);
+  const center = size / 2;
+  const fontSize = compact ? 34 : 56;
 
   return (
     <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       {/* Outer glow */}
       <div style={{
-        position: 'absolute', inset: -20,
+        position: 'absolute', inset: compact ? -10 : -20,
         borderRadius: '50%',
         background: `radial-gradient(circle, ${ringColor}22 0%, transparent 70%)`,
         transition: 'background 1s ease',
         pointerEvents: 'none',
       }} />
 
-      <svg width={280} height={280} style={{ overflow: 'visible' }}>
+      <svg width={size} height={size} style={{ overflow: 'visible' }}>
         {/* Background track */}
         <circle
-          cx={140} cy={140} r={R}
+          cx={center} cy={center} r={R}
           fill="none"
           stroke="rgba(255,255,255,0.06)"
-          strokeWidth={8}
+          strokeWidth={compact ? 5 : 8}
         />
         {/* Progress arc */}
         {!isStopwatch && (
           <circle
-            cx={140} cy={140} r={R}
+            cx={center} cy={center} r={R}
             fill="none"
             stroke={ringColor}
-            strokeWidth={8}
+            strokeWidth={compact ? 5 : 8}
             strokeLinecap="round"
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
-            transform="rotate(-90 140 140)"
+            transform={`rotate(-90 ${center} ${center})`}
             style={{ transition: 'stroke-dashoffset 0.5s ease, stroke 0.8s ease', filter: `drop-shadow(0 0 8px ${ringColor})` }}
           />
         )}
 
         {/* Time text */}
         <text
-          x={140} y={134}
+          x={center} y={center - (compact ? 2 : 6)}
           textAnchor="middle"
+          dominantBaseline="central"
           fontFamily="var(--font-geist-mono), monospace"
-          fontSize={56}
+          fontSize={fontSize}
           fontWeight={700}
           fill="white"
           letterSpacing="-2"
@@ -88,10 +93,10 @@ export function TimerDisplay({ elapsed, duration, status, mode }: TimerDisplayPr
 
         {/* Status label */}
         <text
-          x={140} y={168}
+          x={center} y={center + (compact ? 22 : 34)}
           textAnchor="middle"
           fontFamily="var(--font-geist-sans), sans-serif"
-          fontSize={13}
+          fontSize={compact ? 10 : 13}
           fill="rgba(148,163,184,0.8)"
           letterSpacing="2"
         >
@@ -102,7 +107,7 @@ export function TimerDisplay({ elapsed, duration, status, mode }: TimerDisplayPr
       {/* Running pulse ring */}
       {status === 'running' && (
         <div style={{
-          position: 'absolute', inset: -4,
+          position: 'absolute', inset: compact ? -2 : -4,
           borderRadius: '50%',
           border: `2px solid ${ringColor}44`,
           animation: 'pulse-ring 2s infinite',

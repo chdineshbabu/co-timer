@@ -4,6 +4,7 @@ import type {
   Client,
   TimerState,
   OutgoingMessage,
+  Todo,
 } from './types.js';
 
 const DEFAULT_TIMER: TimerState = {
@@ -46,12 +47,21 @@ export function getRoomCount(): number {
 export function addClient(
   roomId: string,
   ws: WebSocket,
-  peerId: string
+  peerId: string,
+  displayName = ''
 ): 'ok' | 'full' {
   const room = getOrCreateRoom(roomId);
+  
+  // Check if this peer is already in the room (e.g. refresh or double-mount)
+  const existingIndex = room.clients.findIndex(c => c.peerId === peerId);
+  if (existingIndex !== -1) {
+    room.clients[existingIndex].ws = ws;
+    return 'ok';
+  }
+
   if (room.clients.length >= 2) return 'full';
 
-  room.clients.push({ ws, peerId });
+  room.clients.push({ ws, peerId, displayName, todos: [] });
   return 'ok';
 }
 
@@ -106,4 +116,19 @@ export function getStateMessage(room: RoomState): OutgoingMessage {
 
 export function getPeerId(room: RoomState, ws: WebSocket): string {
   return room.clients.find((c) => c.ws === ws)?.peerId ?? 'unknown';
+}
+
+export function setDisplayName(room: RoomState, ws: WebSocket, name: string): string {
+  const client = room.clients.find((c) => c.ws === ws);
+  if (client) client.displayName = name.slice(0, 32); // max 32 chars
+  return client?.peerId ?? 'unknown';
+}
+
+export function getDisplayName(room: RoomState, peerId: string): string {
+  return room.clients.find((c) => c.peerId === peerId)?.displayName ?? '';
+}
+
+export function setClientTodos(room: RoomState, ws: WebSocket, todos: Todo[]): void {
+  const client = room.clients.find((c) => c.ws === ws);
+  if (client) client.todos = todos;
 }

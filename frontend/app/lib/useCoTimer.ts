@@ -20,6 +20,18 @@ export interface ChatMessage {
   senderId: string;
   text: string;
   timestamp: number;
+  /** emoji → set of peerIds who reacted */
+  reactions?: Record<string, Set<string>>;
+}
+
+export type TodoPriority = 'low' | 'medium' | 'high';
+
+export interface Todo {
+  id: string;
+  text: string;
+  done: boolean;
+  priority: TodoPriority;
+  createdAt: number;
 }
 
 export interface RoomState {
@@ -28,6 +40,9 @@ export interface RoomState {
   peerCount: number;
 }
 
+/** Context in which a peer is actively typing */
+export type PresenceContext = 'chat' | 'notes' | null;
+
 type OutgoingMsg =
   | { type: 'START'; startedAt: number }
   | { type: 'PAUSE'; elapsed: number }
@@ -35,6 +50,10 @@ type OutgoingMsg =
   | { type: 'SET_DURATION'; duration: number; mode: TimerMode }
   | { type: 'NOTE_UPDATE'; text: string }
   | { type: 'CHAT_MESSAGE'; id: string; text: string; timestamp: number }
+  | { type: 'SET_DISPLAY_NAME'; name: string }
+  | { type: 'PRESENCE'; context: PresenceContext }
+  | { type: 'REACTION'; messageId: string; emoji: string }
+  | { type: 'TODO_UPDATE'; todos: Todo[] }
   | { type: 'ping' };
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL ?? 'ws://localhost:3001';
@@ -46,9 +65,10 @@ const MODES: Record<TimerMode, number> = {
 };
 
 export function useCoTimer(roomId: string) {
-  const peerId = useRef(crypto.randomUUID());
-  const wsRef  = useRef<WebSocket | null>(null);
-  const retries = useRef(0);
+  const peerId    = useRef(crypto.randomUUID());
+  const wsRef     = useRef<WebSocket | null>(null);
+  const retries   = useRef(0);
+  const destroyed = useRef(false);   // true when effect cleanup fires intentionally
 
   const [isConnected, setIsConnected] = useState(false);
   const [isRoomFull, setIsRoomFull]   = useState(false);
@@ -61,9 +81,21 @@ export function useCoTimer(roomId: string) {
       startedAt: null,
     },
     notes:     '',
-    peerCount: 1,
+    peerCount: 0,
   });
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
+  /** peerId → display name */
+  const [displayNames, setDisplayNames] = useState<Record<string, string>>({});
+
+  /** peerId → where they're typing right now */
+  const [peerPresence, setPeerPresence] = useState<Record<string, PresenceContext>>({});
+
+  /** My own todo list */
+  const [myTodos, setMyTodos] = useState<Todo[]>([]);
+
+  /** Peer's todo list (read-only, received via WS) */
+  const [peerTodos, setPeerTodos] = useState<Todo[]>([]);
 
   // ─── Connect ──────────────────────────────────────────────────────────────
 
@@ -89,18 +121,50 @@ export function useCoTimer(roomId: string) {
         case 'STATE':
           setRoomState({ timer: msg.timer, notes: msg.notes, peerCount: msg.peerCount });
           break;
+
         case 'CHAT_MESSAGE':
           setChatMessages((prev) => {
             if (prev.find((m) => m.id === msg.id)) return prev;
             return [...prev, { id: msg.id, senderId: msg.senderId, text: msg.text, timestamp: msg.timestamp }];
           });
           break;
+
         case 'PEER_JOINED':
         case 'PEER_LEFT':
           setRoomState((prev) => ({ ...prev, peerCount: msg.peerCount }));
+          // Clear presence when peer leaves
+          if (msg.type === 'PEER_LEFT') {
+            setPeerPresence({});
+          }
           break;
+
         case 'ROOM_FULL':
           setIsRoomFull(true);
+          break;
+
+        case 'PEER_NAME':
+          setDisplayNames((prev) => ({ ...prev, [msg.peerId]: msg.name }));
+          break;
+
+        case 'PRESENCE':
+          setPeerPresence((prev) => ({ ...prev, [msg.peerId]: msg.context }));
+          break;
+
+        case 'REACTION':
+          setChatMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== msg.messageId) return m;
+              const reactions = { ...(m.reactions ?? {}) };
+              if (!reactions[msg.emoji]) reactions[msg.emoji] = new Set();
+              else reactions[msg.emoji] = new Set(reactions[msg.emoji]); // clone
+              reactions[msg.emoji].add(msg.peerId);
+              return { ...m, reactions };
+            })
+          );
+          break;
+
+        case 'TODO_UPDATE':
+          setPeerTodos(msg.todos as Todo[]);
           break;
       }
     };
@@ -108,7 +172,8 @@ export function useCoTimer(roomId: string) {
     ws.onclose = () => {
       setIsConnected(false);
       wsRef.current = null;
-      if (retries.current < 3) {
+      // Only retry on unexpected closes — not when the effect cleanup fired
+      if (!destroyed.current && retries.current < 3) {
         retries.current++;
         setTimeout(connect, 1500 * retries.current);
       }
@@ -118,8 +183,11 @@ export function useCoTimer(roomId: string) {
   }, [roomId]);
 
   useEffect(() => {
+    destroyed.current = false;
+    retries.current   = 0;
     connect();
     return () => {
+      destroyed.current = true;   // mark intentional close — suppress retry
       wsRef.current?.close();
     };
   }, [connect]);
@@ -163,18 +231,83 @@ export function useCoTimer(roomId: string) {
     send({ type: 'CHAT_MESSAGE', ...msg });
   }, [send]);
 
+  const setDisplayName = useCallback((name: string) => {
+    send({ type: 'SET_DISPLAY_NAME', name });
+    // Also store locally so we can show our own name
+    setDisplayNames((prev) => ({ ...prev, [peerId.current]: name }));
+  }, [send]);
+
+  const sendPresence = useCallback((context: PresenceContext) => {
+    send({ type: 'PRESENCE', context });
+  }, [send]);
+
+  const sendReaction = useCallback((messageId: string, emoji: string) => {
+    send({ type: 'REACTION', messageId, emoji });
+    // Optimistically apply our own reaction locally
+    setChatMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== messageId) return m;
+        const reactions = { ...(m.reactions ?? {}) };
+        if (!reactions[emoji]) reactions[emoji] = new Set();
+        else reactions[emoji] = new Set(reactions[emoji]);
+        reactions[emoji].add(peerId.current);
+        return { ...m, reactions };
+      })
+    );
+  }, [send]);
+
+  // ─── Todo actions ─────────────────────────────────────────────────────────
+
+  const syncTodos = useCallback((todos: Todo[]) => {
+    send({ type: 'TODO_UPDATE', todos });
+  }, [send]);
+
+  const addTodo = useCallback((text: string, priority: TodoPriority) => {
+    setMyTodos((prev) => {
+      const next = [...prev, { id: crypto.randomUUID(), text, done: false, priority, createdAt: Date.now() }];
+      syncTodos(next);
+      return next;
+    });
+  }, [syncTodos]);
+
+  const toggleTodo = useCallback((id: string) => {
+    setMyTodos((prev) => {
+      const next = prev.map(t => t.id === id ? { ...t, done: !t.done } : t);
+      syncTodos(next);
+      return next;
+    });
+  }, [syncTodos]);
+
+  const deleteTodo = useCallback((id: string) => {
+    setMyTodos((prev) => {
+      const next = prev.filter(t => t.id !== id);
+      syncTodos(next);
+      return next;
+    });
+  }, [syncTodos]);
+
   return {
     peerId:   peerId.current,
     isConnected,
     isRoomFull,
     roomState,
     chatMessages,
+    displayNames,
+    peerPresence,
+    myTodos,
+    peerTodos,
     startTimer,
     pauseTimer,
     resetTimer,
     setDuration,
     updateNotes,
     sendChat,
+    setDisplayName,
+    sendPresence,
+    sendReaction,
+    addTodo,
+    toggleTodo,
+    deleteTodo,
   };
 }
 

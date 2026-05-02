@@ -25,11 +25,25 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+// ─── Todo ─────────────────────────────────────────────────────────────────────
+
+export type TodoPriority = 'low' | 'medium' | 'high';
+
+export interface Todo {
+  id: string;
+  text: string;
+  done: boolean;
+  priority: TodoPriority;
+  createdAt: number;
+}
+
 // ─── Room ─────────────────────────────────────────────────────────────────────
 
 export interface Client {
   ws: WebSocket;
   peerId: string;
+  displayName: string;
+  todos: Todo[];
 }
 
 export interface RoomState {
@@ -85,6 +99,28 @@ export interface PingMessage {
   type: 'ping';
 }
 
+export interface SetDisplayNameMessage {
+  type: 'SET_DISPLAY_NAME';
+  name: string;
+}
+
+/** context: where the peer is typing */
+export interface PresenceMessage {
+  type: 'PRESENCE';
+  context: 'chat' | 'notes' | null;  // null = stopped typing
+}
+
+export interface ReactionMessage {
+  type: 'REACTION';
+  messageId: string;
+  emoji: string;
+}
+
+export interface TodoUpdateMessage {
+  type: 'TODO_UPDATE';
+  todos: Todo[];
+}
+
 export type IncomingMessage =
   | JoinMessage
   | StartMessage
@@ -93,7 +129,11 @@ export type IncomingMessage =
   | SetDurationMessage
   | NoteUpdateMessage
   | ChatMessageIncoming
-  | PingMessage;
+  | PingMessage
+  | SetDisplayNameMessage
+  | PresenceMessage
+  | ReactionMessage
+  | TodoUpdateMessage;
 
 // ─── WebSocket Messages (Server → Client) ─────────────────────────────────────
 
@@ -136,6 +176,35 @@ export interface PongMessage {
   type: 'pong';
 }
 
+/** Sent to the other peer when someone sets their display name */
+export interface PeerNameMessage {
+  type: 'PEER_NAME';
+  peerId: string;
+  name: string;
+}
+
+/** Relayed typing presence event */
+export interface PresenceOutgoing {
+  type: 'PRESENCE';
+  peerId: string;
+  context: 'chat' | 'notes' | null;
+}
+
+/** Relayed emoji reaction */
+export interface ReactionOutgoing {
+  type: 'REACTION';
+  peerId: string;
+  messageId: string;
+  emoji: string;
+}
+
+/** Relayed todo list update */
+export interface TodoUpdateOutgoing {
+  type: 'TODO_UPDATE';
+  peerId: string;
+  todos: Todo[];
+}
+
 export type OutgoingMessage =
   | StateMessage
   | ChatMessageOutgoing
@@ -143,4 +212,8 @@ export type OutgoingMessage =
   | PeerLeftMessage
   | RoomFullMessage
   | ErrorMessage
-  | PongMessage;
+  | PongMessage
+  | PeerNameMessage
+  | PresenceOutgoing
+  | ReactionOutgoing
+  | TodoUpdateOutgoing;
