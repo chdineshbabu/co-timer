@@ -14,8 +14,10 @@ export interface IRoomData extends Document {
 const RoomDataSchema = new Schema<IRoomData>({
   roomId: { type: String, required: true, unique: true, index: true },
   ownerId: { type: String, required: true },
+  userId: { type: String }, // Legacy support
   partnerId: { type: String, default: null },
   ownerTodos: { type: Schema.Types.Mixed, default: [] },
+  todos: { type: Schema.Types.Mixed }, // Legacy support
   partnerTodos: { type: Schema.Types.Mixed, default: [] },
   notes: { type: String, default: '' },
   updatedAt: { type: Date, default: Date.now },

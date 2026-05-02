@@ -117,8 +117,14 @@ wss.on('connection', async (ws: WebSocket, req) => {
     }
 
     // Determine if the user is the owner or the designated partner
+    const doc = roomDoc as any;
+    const effectiveOwnerId = roomDoc.ownerId || doc.userId || roomId;
+    const effectiveOwnerTodos = (roomDoc.ownerTodos && roomDoc.ownerTodos.length > 0) 
+      ? roomDoc.ownerTodos 
+      : (doc.todos || []);
+
     if (username === roomId) {
-      myTodos = roomDoc.ownerTodos;
+      myTodos = effectiveOwnerTodos;
       peerTodos = roomDoc.partnerTodos;
     } else {
       if (!roomDoc.partnerId) {
@@ -128,13 +134,13 @@ wss.on('connection', async (ws: WebSocket, req) => {
         console.log(`[room] ${username} is now the permanent partner for room ${roomId}`);
       } else if (roomDoc.partnerId !== username) {
         // Reject anyone who isn't the owner or the locked-in partner
-        sendTo(ws, { type: 'ERROR', message: `This room is private to ${roomDoc.ownerId} and ${roomDoc.partnerId}.` });
+        sendTo(ws, { type: 'ERROR', message: `This room is private to ${effectiveOwnerId} and ${roomDoc.partnerId}.` });
         ws.close(1008, 'Private room');
         removeClient(roomId, ws);
         return;
       }
       myTodos = roomDoc.partnerTodos;
-      peerTodos = roomDoc.ownerTodos;
+      peerTodos = effectiveOwnerTodos;
     }
 
     // Update the local client state in roomManager
@@ -161,17 +167,25 @@ wss.on('connection', async (ws: WebSocket, req) => {
 
   // Chat is temporary and resets for joining user, so we DO NOT send existing chat history.
 
-  // Notify everyone (including new client) about peer count
+  // 1. Notify everyone (including new client) about peer count
   broadcast(room, { type: 'PEER_JOINED', peerCount: room.clients.length });
 
-  // If the other peer already has a display name, send it to the new joiner
+  // 2. Existing peers learn about the new joiner's name and todos
+  const myPeerId = getPeerId(room, ws);
+  broadcast(room, { type: 'PEER_NAME', peerId: myPeerId, name: username }, ws);
+  if (myTodos && myTodos.length > 0) {
+    broadcast(room, { type: 'TODO_UPDATE', peerId: myPeerId, todos: myTodos }, ws);
+  }
+
+  // 3. The new joiner learns about existing peers' names and todos
   for (const client of room.clients) {
-    if (client.ws !== ws && client.displayName) {
-      sendTo(ws, { type: 'PEER_NAME', peerId: client.peerId, name: client.displayName });
-    }
-    // Send their existing todos so the new joiner sees them
-    if (client.ws !== ws && client.todos.length > 0) {
-      sendTo(ws, { type: 'TODO_UPDATE', peerId: client.peerId, todos: client.todos });
+    if (client.ws !== ws) {
+      if (client.displayName) {
+        sendTo(ws, { type: 'PEER_NAME', peerId: client.peerId, name: client.displayName });
+      }
+      if (client.todos && client.todos.length > 0) {
+        sendTo(ws, { type: 'TODO_UPDATE', peerId: client.peerId, todos: client.todos });
+      }
     }
   }
 
