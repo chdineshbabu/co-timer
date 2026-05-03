@@ -24,7 +24,8 @@ export default function HomePage() {
 
   useEffect(() => {
     if (token) {
-      fetch('http://localhost:3001/api/auth/recent', {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+      fetch(`${apiUrl}/api/auth/recent`, {
         headers: { 'Authorization': `Bearer ${token}` }
       })
         .then(r => r.json())
